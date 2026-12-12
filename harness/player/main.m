@@ -1837,8 +1837,13 @@ static void loadLyrics(void) {
                                                 HARNESS_CHECK(SGRNowPlayingArtwork(&owner, NULL) == greenH &&
                                                               [owner isEqual:@"spotify:track:harnessH"]);
                                                 SGRPlayerShowLandscape(NO);
-                                                NSLog(@"[harness] lyrics-open-offline checks: 6 of 6 right -- PASS");
-                                                exit(0);
+                                                // Exiting mid-rotation leaves the pooled simulator in landscape.
+                                                afterState(PLAYER_GATE(!landscapeScreen() && self.window.isKeyWindow &&
+                                                                       UIInterfaceOrientationIsPortrait(self.window.windowScene.interfaceOrientation) &&
+                                                                       !root.transitionCoordinator), ^{
+                                                    NSLog(@"[harness] lyrics-open-offline checks: 6 of 6 right -- PASS");
+                                                    exit(0);
+                                                });
                                             });
                                         });
                                     });
