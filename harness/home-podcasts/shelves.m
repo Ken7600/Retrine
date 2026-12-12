@@ -460,7 +460,10 @@ static void waitUntil(BOOL (^condition)(void), NSString *event) {
         [sourceImpl applyDifferencesFromSnapshot:snapshotImpl animatingDifferences:
             [NSProcessInfo.processInfo.environment[@"SG_SHELF_ANIMATED"] boolValue] completion:^{
             HARNESS_CHECK(NSThread.isMainThread);
-            [self settle:24];
+            // Deferred refits can need a display tick and main-queue work after this completion returns.
+            if (self.phase == 2)
+                CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ [self settle:0]; });
+            else [self settle:24];
         }];
     });
 }
@@ -469,6 +472,19 @@ static void waitUntil(BOOL (^condition)(void), NSString *event) {
     if (passes) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self settle:passes - 1]; });
         return;
+    }
+    if (self.phase == 2) {
+        // With no model, in-view shelves are classified by measured cells. Odd identifiers
+        // occupy even sections after reversal; the shelves between them must close.
+        waitUntil(^BOOL{
+            [self.list layoutIfNeeded];
+            for (NSInteger section = 0; section < 7; section++) {
+                NSIndexPath *path = [NSIndexPath indexPathForItem:0 inSection:section];
+                UICollectionViewLayoutAttributes *attributes = [self.list.collectionViewLayout layoutAttributesForItemAtIndexPath:path];
+                if (!attributes || attributes.frame.size.height != (section % 2 ? 0 : 200)) return NO;
+            }
+            return YES;
+        }, @"the reordered viewport to self-size");
     }
     HARNESS_CHECK(self.list.numberOfSections == 12);
     NSIndexPath *banner = nil, *shelf = nil, *inner = nil;
@@ -500,15 +516,7 @@ static void waitUntil(BOOL (^condition)(void), NSString *event) {
         exit(0);
     }
     if (self.phase == 2) {
-        // Without a model for this commit, shelves in sight are classified by their measured cells: the
-        // visible ones (odd identifiers, even sections after the reversal) keep their height and the hidden
-        // ones between them close. Shelves below the 800pt viewport are never measured and keep their estimate.
         HARNESS_CHECK(self.list.collectionViewLayout.collectionViewContentSize.height > 0);
-        for (NSInteger section = 0; section < 7; section++) {
-            CGFloat height = [self.list.collectionViewLayout layoutAttributesForItemAtIndexPath:
-                [NSIndexPath indexPathForItem:0 inSection:section]].frame.size.height;
-            HARNESS_CHECK(section % 2 ? height == 0 : height == 200);
-        }
         HARNESS_CHECK([self.list cellForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]] != nil);
         // With real item attributes UIKit may retain a measured, zero-height shelf as a prepared cell.
         HARNESS_CHECK(![self.list.indexPathsForVisibleItems containsObject:[NSIndexPath indexPathForItem:0 inSection:1]]);

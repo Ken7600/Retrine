@@ -11,7 +11,13 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Kit/SGRFluid.h"
 #import "Redesigned/Kit/SGRFlow.h"
+// Both fixtures stay foreground even when another Catalyst harness takes focus.
+#define UIApplicationWillResignActiveNotification @"BackdropInkWillResignActive"
+#define UIApplicationDidEnterBackgroundNotification @"BackdropInkDidEnterBackground"
 #import "PlayerVolume.m"
+#import "Redesigned/Kit/SGRField.m"
+#undef UIApplicationDidEnterBackgroundNotification
+#undef UIApplicationWillResignActiveNotification
 #import "bar-colors.inc"
 #import "../harness-fail.h"
 
@@ -288,9 +294,16 @@ static void pausedColors(void) {
 static void nextDraw(InkSource *source, BOOL expected, NSString *what) {
     NSUInteger before = source.snapshots;
     source.waitingForDraw = YES;
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, expected ? 2 : 0.4, false);
+    CFTimeInterval deadline = CACurrentMediaTime() + (expected ? 2 : 0.4);
+    while (source.snapshots == before) {
+        CFTimeInterval remaining = deadline - CACurrentMediaTime();
+        if (remaining <= 0) break;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, remaining, false);
+    }
     source.waitingForDraw = NO;
-    check(source.snapshots == before + (expected ? 1 : 0), what);
+    check(source.snapshots == before + (expected ? 1 : 0),
+          [NSString stringWithFormat:@"%@: saw %lu draws, app state %ld", what, (unsigned long)(source.snapshots - before),
+           (long)UIApplication.sharedApplication.applicationState]);
 }
 
 static void checkGray(UIView *view, NSUInteger byte, NSString *what) {
@@ -346,7 +359,12 @@ static void fluidOverlay(UIWindow *window) {
     [window.rootViewController.view addSubview:field];
     [field layoutIfNeeded];
     SGRBackdropInkSetSource(field, NO);
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 2, false);
+    CFTimeInterval deadline = CACurrentMediaTime() + 2;
+    while (!pendingInk) {
+        CFTimeInterval remaining = deadline - CACurrentMediaTime();
+        if (remaining <= 0) break;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, remaining, false);
+    }
     check(pendingInk && CGRectEqualToRect(inkCrop, CGRectMake(12, 24, 320, 480)), @"Fluid samples only the field inside asymmetric bleed");
     UIView *overlay = [[UIView alloc] initWithFrame:field.bounds];
     overlay.backgroundColor = UIColor.whiteColor;
@@ -396,6 +414,8 @@ static void scriptedFrames(UIWindow *window) {
     UIImage *darkFill = volume.currentMinimumTrackImage;
     check(darkFill != nil, @"volume paints its initial fill");
     row.alpha = 0;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification
+                                                     object:UIApplication.sharedApplication];
     check(!sg_source.lastUpdates, @"moving capture does not wait for presentation");
     int before = reports;
     SGRBackdropInkSetSource(sg_source, NO);
@@ -623,6 +643,15 @@ static void runField(UIWindow *window) {
     });
 }
 
+@interface InkApplication : UIApplication
+@property (nonatomic) BOOL runningChecks;
+@end
+@implementation InkApplication
+- (UIApplicationState)applicationState {
+    return self.runningChecks ? UIApplicationStateActive : super.applicationState;
+}
+@end
+
 @interface BackdropInkApp : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
@@ -638,7 +667,9 @@ static void runField(UIWindow *window) {
 }
 
 - (void)applicationDidBecomeActive:(UIApplication *)application {
-    if (sg_source) return;
+    InkApplication *app = (InkApplication *)application;
+    if (app.runningChecks) return;
+    app.runningChecks = YES;
     [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *timer) {
         scriptedFrames(self.window);
         colorsSurface(self.window);
@@ -649,5 +680,5 @@ static void runField(UIWindow *window) {
 @end
 
 int main(int argc, char **argv) {
-    @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(BackdropInkApp.class)); }
+    @autoreleasepool { return UIApplicationMain(argc, argv, NSStringFromClass(InkApplication.class), NSStringFromClass(BackdropInkApp.class)); }
 }
