@@ -38,6 +38,7 @@ SGModRow *SGLyricsTypesRow(void);
 @class SGLyricsResult, SGLyricsQuery;
 // Main queue: background consumers that need timed lines now, not a hidden lyric view.
 BOOL SGLyricsBackgroundNeeded(void);
+BOOL SGLyricsRecoveryPowerLimited(void);
 void SGLyricsCancelPrefetch(NSString *trackID);
 void SGLyricsResumeDeferred(void);
 // Calls back on the main queue, nil when the source has nothing for the track.

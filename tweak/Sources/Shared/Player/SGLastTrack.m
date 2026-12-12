@@ -95,7 +95,6 @@ SGShownTrack *SGShownTrackNow(void) {
     if (!alreadyStored) {
         CFPreferencesSetAppValue((__bridge CFStringRef)SGKeyLastTrack, (__bridge CFDictionaryRef)track,
                                  kCFPreferencesCurrentApplication);
-        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
     }
 }
 

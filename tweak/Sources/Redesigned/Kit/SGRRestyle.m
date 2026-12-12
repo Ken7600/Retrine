@@ -207,14 +207,18 @@ void SGRObserveVisibilityForKey(UIView *view, const void *key, dispatch_block_t 
         Method hidden = class_getInstanceMethod(UIView.class, @selector(setHidden:));
         IMP setHidden = method_getImplementation(hidden);
         method_setImplementation(hidden, imp_implementationWithBlock(^(UIView *self, BOOL value) {
+            BOOL observed = objc_getAssociatedObject(self, &kVisibilitySubscribersKey) != nil;
+            BOOL before = observed && self.hidden;
             ((void (*)(id, SEL, BOOL))setHidden)(self, @selector(setHidden:), value);
-            reportVisibility(self, NO);
+            if (observed && before != self.hidden) reportVisibility(self, NO);
         }));
         Method alpha = class_getInstanceMethod(UIView.class, @selector(setAlpha:));
         IMP setAlpha = method_getImplementation(alpha);
         method_setImplementation(alpha, imp_implementationWithBlock(^(UIView *self, CGFloat value) {
+            BOOL observed = objc_getAssociatedObject(self, &kVisibilitySubscribersKey) != nil;
+            CGFloat before = observed ? self.alpha : 0;
             ((void (*)(id, SEL, CGFloat))setAlpha)(self, @selector(setAlpha:), value);
-            reportVisibility(self, NO);
+            if (observed && before != self.alpha) reportVisibility(self, NO);
         }));
     });
     if (!observer) {
@@ -829,7 +833,7 @@ static const CGFloat kInkReportDelta = 0.02;
 // Never divide by less than this headroom when drawing plusL's result as a normal white.
 static const CGFloat kInkLeastHeadroom = 0.05;
 
-static char kInkObserverKey;
+static char kInkObserverKey, kInkRevealKey;
 static __weak UIView *sg_inkSource;
 static NSTimer *sg_inkTimer;
 static NSHashTable<UIView *> *sg_inkObservers;
@@ -891,11 +895,22 @@ static BOOL sourceShows(UIView *source) {
     return UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
 
-static void notifyInk(void) {
-    for (UIView *view in sg_inkObservers.allObjects) {
-        void (^block)(void) = objc_getAssociatedObject(view, &kInkObserverKey);
-        if (block) block();
+static void deliverInk(UIView *view) {
+    BOOL pending = objc_getAssociatedObject(view, &kInkRevealKey) != nil;
+    if (view.hidden || view.alpha <= 0.01 || !view.window) {
+        if (!pending) {
+            __weak UIView *weak = view;
+            SGRObserveVisibilityForKey(view, &kInkRevealKey, ^{ deliverInk(weak); });
+        }
+        return;
     }
+    if (pending) SGRObserveVisibilityForKey(view, &kInkRevealKey, nil);
+    dispatch_block_t block = objc_getAssociatedObject(view, &kInkObserverKey);
+    if (block) block();
+}
+
+static void notifyInk(void) {
+    for (UIView *view in sg_inkObservers.allObjects) deliverInk(view);
     [NSNotificationCenter.defaultCenter postNotificationName:SGRBackdropInkDidChangeNotification object:nil];
 }
 

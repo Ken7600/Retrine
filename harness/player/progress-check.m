@@ -13,6 +13,7 @@
 @property CGFloat alpha;
 @property (getter=isHidden) BOOL hidden;
 @property BOOL clipsToBounds;
+@property UISceneActivationState activationState;
 @property (nonatomic, copy) NSString *accessibilityIdentifier;
 @property (nonatomic, weak) TrackerNode *superview;
 @end
@@ -20,7 +21,7 @@ static TrackerNode *surface;
 @implementation TrackerNode
 - (instancetype)init { if ((self = [super init])) _alpha = 1; return self; }
 - (id)window { return _superview.window ?: (self == surface ? self : nil); }
-- (id)windowScene { return nil; }
+- (id)windowScene { return self; }
 - (void)didMoveToWindow {}
 - (id)screen { return self; }
 - (CGFloat)scale { return 3; }
@@ -218,6 +219,17 @@ static void checkBindingAndRange(TrackerNode *bar) {
     h.preferredFrameRateRange = own;
     [h second];
     if ([h second] != 24) [failed addObject:@"sticky slider range"];
+    sticky.hidden = YES;
+    SGRProgressVisibilityChanged();
+    HARNESS_CHECK([h second] == 0);
+    sticky.hidden = NO;
+    sticky.clipsToBounds = YES;
+    sticky.bounds = CGRectMake(0, 80, 342, 17);
+    SGRProgressVisibilityChanged();
+    HARNESS_CHECK([h second] == 0);
+    sticky.bounds = header.slider.bounds;
+    SGRProgressVisibilityChanged();
+    HARNESS_CHECK([h second] == 24);
     [h invalidate];
 
     NowPlaying_ElementsImpl_TestWeakWrapper *last = [NowPlaying_ElementsImpl_TestWeakWrapper new];
@@ -442,6 +454,12 @@ int main(void) { @autoreleasepool { @try {
     SGRProgressPlaybackChanged(60, 1);
     HARNESS_CHECK([m second] == 20);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    surface.activationState = UISceneActivationStateBackground;
+    [center postNotificationName:UISceneDidEnterBackgroundNotification object:surface];
+    HARNESS_CHECK([m second] == 0);
+    surface.activationState = UISceneActivationStateForegroundActive;
+    [center postNotificationName:UISceneDidActivateNotification object:surface];
+    HARNESS_CHECK([m second] == 20);
     [center postNotificationName:UIApplicationWillResignActiveNotification object:nil];
     position = 56;
     HARNESS_CHECK(!m.isPaused && [m second] == 0 && mini.slider.value == 11);
@@ -458,8 +476,10 @@ int main(void) { @autoreleasepool { @try {
     NSUInteger before = mini.fires;
     bar.hidden = YES;
     settled(CGRectNull);
-    HARNESS_CHECK(mini.fires == before + 1 && mini.slider.value == 97);
+    HARNESS_CHECK([m second] == 0 && mini.fires == before && mini.slider.value == 56);
     bar.hidden = NO;
+    SGRProgressVisibilityChanged();
+    HARNESS_CHECK(mini.fires == before + 1 && mini.slider.value == 97);
     HARNESS_CHECK([m second] == 20);
     settled(surface.bounds);
     m.paused = YES;
@@ -485,8 +505,10 @@ int main(void) { @autoreleasepool { @try {
     dispatch_block_t mounted = objc_getAssociatedObject(times.label, &kNotice);
     HARNESS_CHECK(mounted != nil);
     mounted();
-    HARNESS_CHECK([times.label.text isEqual:@"101"] && [t second] == 20);
+    HARNESS_CHECK([t second] == 0);
     times.label.bounds = CGRectMake(20, 100, 80, 20);
+    mounted();
+    HARNESS_CHECK([times.label.text isEqual:@"101"] && [t second] == 20);
     surface.accessibilityIdentifier = @"SPTNowPlayingViewContainerViewController";
     settled(surface.bounds);
     // A held property animator has written the overlay's final model alpha. Neither the
@@ -525,7 +547,7 @@ int main(void) { @autoreleasepool { @try {
     sticky.accessibilityIdentifier = @"now-playing-sticky-header";
     times.label.superview = sticky; // no window
     mounted();
-    HARNESS_CHECK([t second] == 20);
+    HARNESS_CHECK([t second] == 0);
     invalidateOnWorker(t);
     HARNESS_CHECK(t.isPaused && objc_getAssociatedObject(times.label, &kNotice) != nil);
     __block BOOL drained = NO;

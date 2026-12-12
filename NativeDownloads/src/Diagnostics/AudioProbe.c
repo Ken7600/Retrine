@@ -18,7 +18,7 @@ _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "Audio pointers must be lock-free"
 
 typedef struct {
     bool external;
-    AudioUnit unit;
+    _Atomic(AudioUnit) unit;
     AudioUnitScope scope;
     AudioUnitElement element;
     AURenderCallbackStruct original;
@@ -26,6 +26,8 @@ typedef struct {
     atomic_bool published;
     atomic_bool retired;
     atomic_bool receivedPCM;
+    atomic_uint externalUsers;
+    AudioStreamBasicDescription externalFormat;
     _Atomic(const AudioStreamBasicDescription *) format;
     atomic_uint_fast64_t callbacks, frames, bytes, nonzero, errors, lastTick;
     atomic_uint lastFrames, peak;
@@ -225,43 +227,66 @@ static SAPContext *externalContext(const void *identity, const char *path,
     if (!identity || !format || format->mFormatID != kAudioFormatLinearPCM) return NULL;
     SAPContext *context = NULL;
     unsigned count = atomic_load_explicit(&contextCount, memory_order_acquire);
-    // Bounded fixed registry; no lock, allocation or file I/O in steady state.
+    // A retired AudioUnit refcon can still be called. Only external slots can be reclaimed.
+    bool room = count < SAP_MAX_CONTEXTS;
     for (unsigned i = 0; i < count; ++i) {
         SAPContext *c = &contexts[i];
-        if (!atomic_load_explicit(&c->published, memory_order_acquire)) continue;
-        const AudioStreamBasicDescription *f = atomic_load_explicit(&c->format, memory_order_acquire);
-        if (c->external && c->unit == (AudioUnit)identity && !atomic_load(&c->retired)
-            && f && !memcmp(f, format, sizeof(*f))) { context = c; break; }
-    }
-    if (!context) {
-        pthread_mutex_lock(&setupLock);
-        count = atomic_load(&contextCount);
-        for (unsigned i = 0; i < count; ++i) {
-            SAPContext *c = &contexts[i];
-            const AudioStreamBasicDescription *f = atomic_load(&c->format);
-            if (atomic_load(&c->published) && c->external && c->unit == (AudioUnit)identity && !atomic_load(&c->retired)) {
-                if (f && !memcmp(f, format, sizeof(*f))) { context = c; break; }
-                atomic_store(&c->retired, true);
-            }
+        if (!atomic_load_explicit(&c->published, memory_order_acquire) || !c->external) continue;
+        if (atomic_load(&c->retired)) {
+            if (!room && !atomic_load(&c->externalUsers)) room = true;
+            continue;
         }
-        if (!context && count < SAP_MAX_CONTEXTS && formatCount < SAP_MAX_FORMATS) {
-            context = &contexts[count]; context->external = true; context->unit = (AudioUnit)identity;
-            snprintf(context->image, sizeof(context->image), "%s", path);
-            formats[formatCount] = *format;
-            atomic_store(&context->format, &formats[formatCount++]);
+        if (c->unit != (AudioUnit)identity) continue;
+        atomic_fetch_add(&c->externalUsers, 1);
+        if (!atomic_load(&c->retired) && c->unit == (AudioUnit)identity) {
+            if (!memcmp(&c->externalFormat, format, sizeof(*format))) return c;
+            room = true;
+        }
+        atomic_fetch_sub(&c->externalUsers, 1);
+    }
+    if (!room) {
+        atomic_store_explicit(&exhausted, true, memory_order_relaxed);
+        return NULL;
+    }
+    pthread_mutex_lock(&setupLock);
+    count = atomic_load(&contextCount);
+    SAPContext *slot = count < SAP_MAX_CONTEXTS ? &contexts[count] : NULL;
+    for (unsigned i = 0; i < count; ++i) {
+        SAPContext *c = &contexts[i];
+        if (!c->external) continue;
+        if (c->unit == (AudioUnit)identity && !atomic_load(&c->retired)) {
+            if (!memcmp(&c->externalFormat, format, sizeof(*format))) { context = c; break; }
+            atomic_store(&c->retired, true);
+        }
+        if (!slot && atomic_load(&c->retired) && !atomic_load(&c->externalUsers)) slot = c;
+    }
+    if (!context && slot) {
+        context = slot;
+        context->unit = (AudioUnit)identity;
+        context->externalFormat = *format;
+        snprintf(context->image, sizeof(context->image), "%s", path);
+        atomic_store(&context->receivedPCM, false);
+        atomic_store(&context->lastTick, 0);
+        atomic_store(&context->lastFrames, 0);
+        atomic_store(&context->peak, 0);
+        atomic_store(&context->format, &context->externalFormat);
+        if (count < SAP_MAX_CONTEXTS) {
+            context->external = true;
             atomic_store_explicit(&context->published, true, memory_order_release);
             atomic_store_explicit(&contextCount, count + 1, memory_order_release);
-        }
-        if (!context) atomic_store(&exhausted, true);
-        pthread_mutex_unlock(&setupLock);
+        } else atomic_store(&context->retired, false);
     }
+    if (context) atomic_fetch_add(&context->externalUsers, 1);
+    else atomic_store(&exhausted, true);
+    pthread_mutex_unlock(&setupLock);
     return context;
 }
 
 void SAPNoteExternalPCM(const void *identity, const char *path, const AudioStreamBasicDescription *format) {
     SAPContext *context = externalContext(identity, path, format);
-    if (context && !noteActivity(context))
-        atomic_store_explicit(&context->receivedPCM, true, memory_order_relaxed);
+    if (!context) return;
+    if (!noteActivity(context)) atomic_store_explicit(&context->receivedPCM, true, memory_order_relaxed);
+    atomic_fetch_sub(&context->externalUsers, 1);
 }
 
 void SAPProcessExternal(const void *identity, const char *path,
@@ -272,6 +297,7 @@ void SAPProcessExternal(const void *identity, const char *path,
     bool diagnostic = SAPDiagnosticsEnabled();
     if (diagnostic) atomic_fetch_add(&context->callbacks, 1);
     processPCM(context, format, data, frames, writable, diagnostic);
+    atomic_fetch_sub(&context->externalUsers, 1);
 }
 
 // These five exports replace only Spotify's selected import bindings. Calls
@@ -328,7 +354,7 @@ SAP_EXPORT OSStatus AudioUnitSetProperty(AudioUnit unit, AudioUnitPropertyID pro
     if (status == noErr && (property == kAudioUnitProperty_StreamFormat || property == kAudioUnitProperty_SetRenderCallback)) {
         pthread_mutex_lock(&setupLock);
         for (unsigned i = 0; i < atomic_load(&contextCount); ++i) {
-            if (contexts[i].unit != unit) continue;
+            if (contexts[i].external || contexts[i].unit != unit) continue;
             if (property == kAudioUnitProperty_StreamFormat) updateFormat(&contexts[i]);
             else if (contexts[i].scope == scope && contexts[i].element == element) atomic_store(&contexts[i].retired, true);
         }
@@ -356,7 +382,7 @@ SAP_EXPORT OSStatus AudioOutputUnitStart(AudioUnit unit) {
     if (!ready()) return kAudioUnitErr_Uninitialized;
     pthread_mutex_lock(&setupLock);
     for (unsigned i = 0; i < atomic_load(&contextCount); ++i)
-        if (contexts[i].unit == unit && !atomic_load(&contexts[i].retired)) updateFormat(&contexts[i]);
+        if (!contexts[i].external && contexts[i].unit == unit && !atomic_load(&contexts[i].retired)) updateFormat(&contexts[i]);
     pthread_mutex_unlock(&setupLock);
     OSStatus status = api.start(unit);
     if (status == noErr) atomic_fetch_add(&starts, 1);
@@ -418,6 +444,7 @@ SAP_EXPORT void SpotifyAudioProbeReadSnapshot(SAPSnapshot *out) {
                 && atomic_load(&context->lastTick) >= atomic_load(&selected->lastTick))) selected = context;
     }
     if (!selected) return;
+    if (selected->external) pthread_mutex_lock(&setupLock);
     const AudioStreamBasicDescription *format = atomic_load_explicit(&selected->format, memory_order_acquire);
     out->procAddress = (uintptr_t)selected->original.inputProc;
     out->unitAddress = (uintptr_t)selected->unit;
@@ -435,6 +462,7 @@ SAP_EXPORT void SpotifyAudioProbeReadSnapshot(SAPSnapshot *out) {
         out->bitsPerChannel = format->mBitsPerChannel;
     }
     out->pcmConfirmed = atomic_load(&selected->receivedPCM) && format && format->mFormatID == kAudioFormatLinearPCM;
+    if (selected->external) pthread_mutex_unlock(&setupLock);
 }
 
 #ifdef SAP_TESTING

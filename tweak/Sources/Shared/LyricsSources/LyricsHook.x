@@ -87,6 +87,16 @@ static atomic_bool sg_appBackground;
 static atomic_bool sg_bgDemandSnapshot;
 
 static void refreshEveryTrackStateOnMain(void) {
+    if (sg_everyTrack || SGFlag(SGKeyLiveActivity, NO)) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            if (@available(iOS 17.0, *)) {
+                Class bridge = objc_getClass("SGLiveActivityBridge");
+                SEL enable = NSSelectorFromString(@"enableStateObservation");
+                if (bridge && [bridge respondsToSelector:enable]) ((void (*)(id, SEL))objc_msgSend)(bridge, enable);
+            }
+        });
+    }
     UIApplication *app = UIApplication.sharedApplication;
     BOOL inBackground = app ? (app.applicationState == UIApplicationStateBackground) : atomic_load(&sg_appBackground);
     BOOL bgNeeded = SGLyricsBackgroundNeeded();
@@ -109,16 +119,8 @@ static BOOL everyTrackActiveNow(void) {
 static void installEveryTrackObservers(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        dispatch_block_t init = ^{
-            if (@available(iOS 17.0, *)) {
-                Class bridge = objc_getClass("SGLiveActivityBridge");
-                SEL enable = NSSelectorFromString(@"enableStateObservation");
-                if (bridge && [bridge respondsToSelector:enable]) ((void (*)(id, SEL))objc_msgSend)(bridge, enable);
-            }
-            refreshEveryTrackStateOnMain();
-        };
-        if (NSThread.isMainThread) init();
-        else dispatch_async(dispatch_get_main_queue(), init);
+        if (NSThread.isMainThread) refreshEveryTrackStateOnMain();
+        else dispatch_async(dispatch_get_main_queue(), ^{ refreshEveryTrackStateOnMain(); });
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         NSArray<NSNotificationName> *events = @[
             UIApplicationDidEnterBackgroundNotification,
@@ -136,6 +138,7 @@ static void installEveryTrackObservers(void) {
                     if ([name isEqual:UIApplicationDidEnterBackgroundNotification]) {
                         atomic_store(&sg_appBackground, true);
                         atomic_store(&sg_bgDemandSnapshot, SGLyricsBackgroundNeeded());
+                        SGLyricsOwnersChanged();
                     } else if ([name isEqual:UIApplicationWillEnterForegroundNotification] ||
                                [name isEqual:UIApplicationDidBecomeActiveNotification]) {
                         atomic_store(&sg_appBackground, false);
@@ -522,6 +525,11 @@ static void receivedResponse(id delegate, NSURLSession *session, NSURLSessionDat
         forward(response, handler);
         return;
     }
+    if (!(NSThread.isMainThread ? SGLyricsMayStartRequest() : everyTrackActiveNow())) {
+        state.held = NO;
+        handler(NSURLSessionResponseCancel);
+        return;
+    }
     @synchronized (state) { state.realHandler = handler; }
     state.observed = task;
     [task addObserver:state forKeyPath:@"state" options:NSKeyValueObservingOptionInitial context:NULL];
@@ -531,7 +539,7 @@ static void receivedResponse(id delegate, NSURLSession *session, NSURLSessionDat
         SGLyricsTaskState *pending = weakState;
         NSURLSessionDataTask *live = weakTask;
         @synchronized (pending) {
-            return live && pending.held && !pending.ended && currentChoice(pending) &&
+            return live && pending.held && !pending.ended && SGLyricsMayStartRequest() && currentChoice(pending) &&
                 live.state != NSURLSessionTaskStateCanceling && live.state != NSURLSessionTaskStateCompleted;
         }
     });
@@ -570,15 +578,17 @@ static void finishSpotify(id delegate, NSURLSession *session, NSURLSessionDataTa
         forward(error ?: staleChoiceError());
         return;
     }
-    if (isJSON(body)) {
-        SGKaraokeKeepSpotifyLines(state.track, SGKaraokeLinesFromBody(body));
+    BOOL json = isJSON(body);
+    if (json || !SGLyricsMayStartRequest()) {
+        NSArray *lines = SGKaraokeLinesFromBody(body);
+        if (json || SGKaraokeLinesTiming(lines) != SGKaraokeTimingNone) SGKaraokeKeepSpotifyLines(state.track, lines);
         give(delegate, session, task, state, body);
         forward(nil);
         return;
     }
     __block BOOL pendingEnd = YES;
     SGLyricsInterest *interest = SGLyricsNewInterest(state.track, [NSObject new], ^BOOL {
-        return pendingEnd && currentChoice(state);
+        return pendingEnd && SGLyricsMayStartRequest() && currentChoice(state);
     });
     SGLyricsRequestOwned(interest, YES, ^(SGLyricsResult *chain, BOOL retired) {
         pendingEnd = NO;
@@ -758,8 +768,8 @@ static NSDictionary *forcedTrackMetadata(SPTPlayerTrack *trackObject, NSDictiona
     if (!SGLyricsEnabled()) return;
     %init(SGLyricsReplies);
     BOOL everyTrack = sg_everyTrack = SGEnabled(SGKeyLyricsAllTracks);
+    installEveryTrackObservers();
     if (everyTrack) {
-        installEveryTrackObservers();
         %init(SGLyricsEveryTrack);
     }
     {

@@ -1308,14 +1308,32 @@ static BOOL refinementMayWait(SGLyricsWalk *walk) {
 }
 
 static BOOL deferWalk(SGLyricsWalk *walk, BOOL workPending) {
-    if (SGLyricsMayStartRequest() && !SGLyricsRemotePathBlocked() && !(workPending && refinementMayWait(walk))) return NO;
+    BOOL blocked = !SGLyricsMayStartRequest() || SGLyricsRemotePathBlocked();
+    if (!blocked && !(workPending && refinementMayWait(walk))) return NO;
+    walk.deferred = YES;
+    if (blocked && !walk.answered) {
+        id retained = SGLyricsResolveAnswer(walk.query.trackID, NULL, NULL);
+        settle([walk.waiting copy], retained == NSNull.null ? nil : retained, !retained);
+        pruneWalk(walk);
+    }
+    return YES;
+}
+
+BOOL SGLyricsRecoveryPowerLimited(void) {
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) return NO;
+    NSProcessInfo *process = NSProcessInfo.processInfo;
+    return process.lowPowerModeEnabled || process.thermalState >= NSProcessInfoThermalStateSerious;
+}
+
+static BOOL deferRecoveryForPower(SGLyricsWalk *walk) {
+    if (!SGLyricsRecoveryPowerLimited()) return NO;
     walk.deferred = YES;
     return YES;
 }
 
 static void retryKeys(SGLyricsWalk *walk, NSArray<NSString *> *keys, NSUInteger start, BOOL (^lastReply)(void)) {
     for (NSUInteger i = start; i < keys.count; i++) {
-        if (deferWalk(walk, YES)) {
+        if (deferWalk(walk, YES) || deferRecoveryForPower(walk)) {
             // A partial round still owes its unstarted requests, even on the last retry.
             if (i) walk.remainingRecoveryRequests = ^(SGLyricsWalk *current) { retryKeys(current, keys, i, lastReply); };
             return;
@@ -1358,7 +1376,7 @@ static void recoverLater(SGLyricsWalk *walk) {
     if (walk.retries >= SGLyricsRecoveryTries) return;
     NSArray *keys = blockers(walk);
     if (!keys.count) { recovered(walk, YES); return; }
-    if (SGLyricsRemotePathBlocked() && deferWalk(walk, YES)) return;
+    if (deferRecoveryForPower(walk) || (SGLyricsRemotePathBlocked() && deferWalk(walk, YES))) return;
     NSTimeInterval pause = MIN(SGLyricsRetryPause * pow(2, walk.retries), SGLyricsRetryPauseMost);
     walk.retryScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(pause * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1735,6 +1753,7 @@ static void admitLyrics(SGLyricsInterest *interest, BOOL disk) {
     if (walk && !walk.settled && !(walk.offline && walk.finished) && ![walk.waiting containsObject:interest])
         [walk.waiting addObject:interest];
     resumeDeferredWalk(walk);
+    if (interest.retired) return;
     id kept = SGLyricsResolveAnswer(trackID, NULL, NULL);
     if (kept || (walk.budgetReached && walk.answered && currentWalk(walk))) {
         settle(@[interest], kept == NSNull.null ? nil : kept, NO);

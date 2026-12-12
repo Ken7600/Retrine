@@ -84,6 +84,7 @@ void SGRAnimate(SGRMotion motion, void (^animations)(void), void (^completion)(B
 }
 UIColor *SGRFieldColorFor(UIColor *color) { return color; }
 @implementation SGRFlowLayer
+- (BOOL)sgr_readInkInRect:(CGRect)rect completion:(void (^)(const uint8_t *))completion { return NO; }
 - (void)setColors:(NSArray<UIColor *> *)colors animated:(BOOL)animated {}
 - (void)setColors:(NSArray<UIColor *> *)colors animated:(BOOL)animated completion:(void (^)(void))completion {
     if (completion) completion();

@@ -179,7 +179,7 @@ BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error) {
     NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
     if (error || (status && (status < 200 || status >= 300) && status != 404))
         @synchronized (self) { _nameSearchFailed = YES; }
-    if (!error && status == 429) {
+    if (!error && (status == 429 || (!self.bulk && status >= 500 && status < 600))) {
         NSString *value = [(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"Retry-After"];
         NSTimeInterval now = NSDate.date.timeIntervalSince1970, deadline = now + 60;
         if (value.length) {
@@ -195,7 +195,7 @@ BOOL SGLyricsReplyFailed(NSURLResponse *response, NSError *error) {
             }
         }
         NSTimeInterval until = MAX(now + 1, deadline);
-        self.rateLimitUntil = MAX(self.rateLimitUntil, until);
+        if (status == 429) self.rateLimitUntil = MAX(self.rateLimitUntil, until);
         if (!self.bulk) noteHostRateLimit(response.URL.host, until);
     }
 }

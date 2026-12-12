@@ -37,7 +37,13 @@ static BOOL SGRPlayerStillOn(void) { return stillOn; }
 static BOOL SGRPlayerAnimatedVisualiserOn(void) { return visualiserOn; }
 
 // The field in the player: the overlay above it is what Spotify's animator fades to its end alpha.
-static UIView *screen;
+@interface MotionScreen : UIView
+@property UISceneActivationState activationState;
+@end
+@implementation MotionScreen
+- (id)windowScene { return self; }
+@end
+static MotionScreen *screen;
 static BOOL inScreen;   // set once the hierarchy is built: UIKit's own addSubview: asks the real window
 // Each change of what the field draws (flows, fluid) is counted: one is a blur or palette read again.
 static int redraws;
@@ -284,6 +290,22 @@ static SGRPlayerMotionView *seat(void) {
     clears = rebuilds = posterReads = posts = 0;
     sg_follower.restarts = 0;
     return sg_motion;
+}
+
+static void owningScene(void) {
+    SGRPlayerMotionView *clip = seat();
+    harnessPlayingURI = kTrack;
+    sg_follower.walks = YES;
+    screen.activationState = UISceneActivationStateBackground;
+    [NSNotificationCenter.defaultCenter postNotificationName:UISceneDidEnterBackgroundNotification object:screen];
+    motion_found(kTrack, fileB);
+    HARNESS_CHECK(!sg_follower.lookup && sg_motion == clip && !posterReads);
+    screen.activationState = UISceneActivationStateForegroundActive;
+    [NSNotificationCenter.defaultCenter postNotificationName:UISceneDidActivateNotification object:screen];
+    HARNESS_CHECK(sg_follower.lookup && sg_motion == clip);
+    sg_follower.walks = NO;
+    harnessPlayingURI = nil;
+    puts("motion lifecycle: the owning scene suspends lookup without an app-wide background transition");
 }
 
 static void dragLetGoBack(void) {
@@ -810,7 +832,8 @@ static void stillSurvivesBackgroundAndHandover(void) {
 }
 
 int main(void) { @autoreleasepool {
-    screen = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    screen = [[MotionScreen alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    screen.traitOverrides.displayScale = 3;
     overlay = [[UIView alloc] initWithFrame:screen.bounds];
     SGRArtworkField *field = [[SGRArtworkField alloc] initWithFrame:screen.bounds];
     [overlay addSubview:field];
@@ -828,6 +851,7 @@ int main(void) { @autoreleasepool {
 
     coveredInk();
     coveredSkip();
+    owningScene();
     dragLetGoBack();
     closeEnds();
     closeEndedByCoordinator();

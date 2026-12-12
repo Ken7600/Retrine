@@ -1151,8 +1151,8 @@ static UIStackView *stackIn(UIView *header) {
     return stack;
 }
 
-// The class of Spotify's header view, so a layout pass can tell a header apart without a lookup on every view.
 static Class sg_headerClass;
+static void observeHeaderLayout(Class cls);
 
 // The page's header, its stack and scrim are published together, only once the header has a stack: the globals never pair
 // one page's header with another page's stack.
@@ -1176,7 +1176,10 @@ static BOOL findHeader(UIView *view) {
         sg_header = header;
         sg_stack = stack;
         sg_scrim = scrim;
-        sg_headerClass = header.class;
+        if (sg_headerClass != header.class) {
+            sg_headerClass = header.class;
+            observeHeaderLayout(sg_headerClass);
+        }
         return YES;
     }
     static dispatch_once_t once;
@@ -1539,12 +1542,19 @@ static void layoutHeader(UIViewController *page) {
 %end
 
 // The header's pass as a whole, after whatever its subclass does in layoutSubviews.
-%hook UIView
-- (void)layoutSublayersOfLayer:(CALayer *)layer {
-    %orig;
-    if ([self isKindOfClass:sg_headerClass]) followStack(self, stackIn(self));
+static void observeHeaderLayout(Class cls) {
+    static char installed;
+    if (cls == UIView.class || objc_getAssociatedObject(cls, &installed)) return;
+    SEL selector = @selector(layoutSublayersOfLayer:);
+    Method method = class_getInstanceMethod(cls, selector);
+    IMP original = method_getImplementation(method);
+    IMP layout = imp_implementationWithBlock(^(UIView *header, CALayer *layer) {
+        ((void (*)(id, SEL, CALayer *))original)(header, selector, layer);
+        followStack(header, stackIn(header));
+    });
+    class_replaceMethod(cls, selector, layout, method_getTypeEncoding(method));
+    objc_setAssociatedObject(cls, &installed, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-%end
 
 static char kFridayProbeKey;
 

@@ -346,6 +346,7 @@ static UIColor *lit(UIColor *color, CGFloat luminance, CGFloat saturationFloor) 
     [center addObserver:self selector:@selector(resignActive) name:UIApplicationWillResignActiveNotification object:nil];
     [center addObserver:self selector:@selector(tellCover) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [center addObserver:self selector:@selector(becomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+    SGRObserveSceneChanges(self, @selector(updateMotion));
     [center addObserver:self selector:@selector(updateMotion) name:SGRPlayerVisibilityDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(updateMotion) name:SGPlayerTransitionNotification object:nil];
     [center addObserver:self selector:@selector(updateMotion) name:SGPlayerTransitionEndedNotification object:nil];
@@ -864,7 +865,7 @@ static UIColor *lit(UIColor *color, CGFloat luminance, CGFloat saturationFloor) 
 
 - (BOOL)presentationEligible {
     if (_stopped || _inactive || !self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
-        SGRPlayerLandscapeCovers(self.window)) return NO;
+        SGRSceneBackgrounded(self.window) || SGRPlayerLandscapeCovers(self.window)) return NO;
     for (UIView *view = self; view; view = view.superview)
         if (view.hidden || view.alpha <= 0.01) return NO;
     return YES;

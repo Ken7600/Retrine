@@ -216,6 +216,7 @@ static CAReplicatorLayer *softCopy(void) {
     [self addSubview:_seamBlur];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    SGRObserveSceneChanges(self, @selector(updateMotion));
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification,
                                       NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification,
                                       UIAccessibilityReduceMotionStatusDidChangeNotification]) {
@@ -426,12 +427,21 @@ static CAReplicatorLayer *softCopy(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf updateMotion]; });
 }
 
+- (BOOL)clipVisible {
+    if (!seen(self)) return NO;
+    if (_inCover) {
+        for (UIView *view = self.superview; view; view = view.superview)
+            if (view.hidden || view.alpha <= 0.01) return NO;
+    }
+    return YES;
+}
+
 // Whether the clip plays: in a window with the app in front, the player not opening or closing, no stand-down
 // and the song not paused. A locked phone keeps the player in its window, so being in front counts as much as
 // being in one. A failure is rebuilt only while this holds, so a pause, a detachment or a stand-down cancels
 // the recovery it would have had.
 - (BOOL)mayPlay {
-    return !_stopped && seen(self) && !SGRPlayerIsTransitioning() && !SGRReduceMotion() && !SGRMotionHeldForPowerOrHeat()
+    return !_stopped && [self clipVisible] && !SGRPlayerIsTransitioning() && !SGRReduceMotion() && !SGRMotionHeldForPowerOrHeat()
         && !SGPlayerState().isPaused;
 }
 
@@ -458,7 +468,7 @@ static CAReplicatorLayer *softCopy(void) {
         if (_watchedItem.status == AVPlayerItemStatusFailed || _looper.status == AVPlayerLooperStatusFailed) [self recover];
     }
     // A paused player still draws the clip's first frame, so the count runs whenever it is on screen in front.
-    if (_stopped || !_player || !seen(self) || _clip.readyForDisplay) {
+    if (_stopped || !_player || ![self clipVisible] || _clip.readyForDisplay) {
         [_firstFrameDeadline invalidate];
         _firstFrameDeadline = nil;
     } else if (!_firstFrameDeadline) {
@@ -467,7 +477,7 @@ static CAReplicatorLayer *softCopy(void) {
             SGRPlayerMotionView *view = weakSelf;
             if (!view) return;
             view->_firstFrameDeadline = nil;
-            if (seen(view) && !view->_clip.readyForDisplay && view.gaveUp)
+            if ([view clipVisible] && !view->_clip.readyForDisplay && view.gaveUp)
                 view.gaveUp([NSString stringWithFormat:@"drew nothing in %.0f s", kGiveUp]);
         }];
         [NSRunLoop.mainRunLoop addTimer:_firstFrameDeadline forMode:NSRunLoopCommonModes];
@@ -476,6 +486,10 @@ static CAReplicatorLayer *softCopy(void) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
+    if (_inCover) {
+        __weak SGRPlayerMotionView *weakSelf = self;
+        SGRObserveVisibility(self, ^{ [weakSelf updateMotion]; });
+    }
     [self updateMotion];
     // The scrim ends under the window's safe area top, which it has only now.
     [self setNeedsLayout];

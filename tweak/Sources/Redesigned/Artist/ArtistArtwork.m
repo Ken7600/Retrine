@@ -135,6 +135,7 @@ static char kScrollContext;
     _clipPage = [[SGRHeaderPage alloc] initWithRefresh:^{ [weakView updatePlayback]; }];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updatePlayback)
         name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    SGRObserveSceneChanges(self, @selector(updatePlayback));
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification,
         UIApplicationDidEnterBackgroundNotification])
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(appState:) name:name object:nil];
@@ -193,8 +194,9 @@ static char kScrollContext;
     [_clipPage bindHeader:self];
     if (!_clip) return;
     UIApplicationState state = UIApplication.sharedApplication.applicationState;
-    BOOL front = !_resigning && state == UIApplicationStateActive;
-    BOOL visible = !_background && state != UIApplicationStateBackground &&
+    BOOL background = _background || state == UIApplicationStateBackground || SGRSceneBackgrounded(self.window);
+    BOOL front = !background && !_resigning && state == UIApplicationStateActive;
+    BOOL visible = !background &&
                    [_clipPage visibleInViewport:SGRViewInViewport(self, SGRSettledPlayerRect(self.window))];
     BOOL may = SGMotionHeaderMayPlay(visible, front,
         SGRReduceMotion(), SGRMotionHeldForPowerOrHeat(), UIAccessibilityIsVideoAutoplayEnabled());

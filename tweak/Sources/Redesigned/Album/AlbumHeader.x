@@ -545,6 +545,7 @@ static char kScrollContext;
     });
     _clipPage = [[SGRHeaderPage alloc] initWithRefresh:^{ [weakHero sgr_updateMotion]; }];
     [center addObserver:self selector:@selector(sgr_updateMotion) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    SGRObserveSceneChanges(self, @selector(sgr_updateMotion));
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification,
                                       UIApplicationDidEnterBackgroundNotification])
         [center addObserver:self selector:@selector(sgr_appState:) name:name object:nil];
@@ -1190,8 +1191,9 @@ NSString *SGRAlbumCoverURI(UIView *hero) {
     [_clipPage bindHeader:self];
     if (!_clip) return;
     UIApplicationState state = UIApplication.sharedApplication.applicationState;
-    BOOL front = !_resigning && state == UIApplicationStateActive;
-    BOOL visible = !_background && state != UIApplicationStateBackground &&
+    BOOL background = _background || state == UIApplicationStateBackground || SGRSceneBackgrounded(self.window);
+    BOOL front = !background && !_resigning && state == UIApplicationStateActive;
+    BOOL visible = !background &&
                    [_clipPage visibleInViewport:SGRViewInViewport(self, SGRSettledPlayerRect(self.window))];
     // The first decoded frame reserves the clip's height above the tracks. Don't move them under a scroll.
     if (visible && !_motionAspect && CGRectIsEmpty(_besideFrame) && arrangedHeaderItem(self.superview)) {

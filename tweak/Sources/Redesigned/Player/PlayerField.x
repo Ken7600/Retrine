@@ -152,7 +152,9 @@ static void commitBackground(SGRPlayerBackgroundKind kind, dispatch_block_t chan
     if (!SGRPlayerBackgroundFromArtwork(kind) && SGRPlayerBackgroundFromArtwork(old))
         SGSetInt(SGRKeyPlayerArtworkBackground, old);
     SGSetInt(SGRKeyPlayerBackground, kind);
-    if (sg_field.window) reconcileField(kind == SGRPlayerBackgroundAnimated || old == SGRPlayerBackgroundAnimated);
+    BOOL motionChanged = kind == SGRPlayerBackgroundAnimated || old == SGRPlayerBackgroundAnimated;
+    if (sg_field.window) reconcileField(motionChanged);
+    else if (motionChanged) SGRPlayerBackgroundDidChange();
     SGRBackdropInkFollow(0);
     if (changed) changed();
 }

@@ -17,13 +17,24 @@ SPTPreferences *SGSpotifyPreferences(void) {
     return preferences == sg_loaded ? preferences : nil;
 }
 
-// Every half second until the user's settings are in, then what a switch left to do when they were not.
-static void reconcileWhenLoaded(void) {
-    if (!sg_preferences) return;
+static const NSTimeInterval kFirstCheck = 0.5, kLastCheck = 8;
+static __weak SPTPreferences *sg_reconciled;
+static BOOL sg_checkPending;
+
+static void reconcileWhenLoaded(NSTimeInterval delay) {
+    SPTPreferences *preferences = sg_preferences;
+    if (!preferences || preferences == sg_reconciled || sg_checkPending) return;
     if (!SGSpotifyPreferences()) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ reconcileWhenLoaded(); });
+        if (delay > kLastCheck) return;
+        sg_checkPending = YES;
+        __weak SPTPreferences *pending = preferences;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            sg_checkPending = NO;
+            reconcileWhenLoaded(pending == sg_preferences ? delay * 2 : kFirstCheck);
+        });
         return;
     }
+    sg_reconciled = preferences;
     SGLog(@"spotify prefs: the user's settings are in");
     // Lowered when Spotify last quit, and lossless is off now: nothing else would put it back.
     if (!SGHidden(SGKeyLossless)) SGLosslessLowerQuality(NO);
@@ -35,7 +46,7 @@ static void reconcileWhenLoaded(void) {
     id made = %orig;
     if (![made isKindOfClass:NSClassFromString(@"_TtC31Preferences_CorePreferencesImpl28SPTPreferencesImplementation")]) return made;
     sg_preferences = made;
-    dispatch_async(dispatch_get_main_queue(), ^{ reconcileWhenLoaded(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ reconcileWhenLoaded(kFirstCheck); });
     return made;
 }
 %end
@@ -48,5 +59,7 @@ static void reconcileWhenLoaded(void) {
         return;
     }
     %init;
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { reconcileWhenLoaded(kFirstCheck); }];
     SGRequireClasses(@[@"_TtC31Preferences_CorePreferencesImpl28SPTPreferencesImplementation"]);
 }

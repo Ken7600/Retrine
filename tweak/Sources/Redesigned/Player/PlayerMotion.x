@@ -312,7 +312,7 @@ static BOOL sg_inactive;
 static BOOL seen(UIView *view) {
     UIWindow *window = view.window;
     return window && !sg_inactive && UIApplication.sharedApplication.applicationState == UIApplicationStateActive
-        && !SGRPlayerLandscapeCovers(window);
+        && !SGRSceneBackgrounded(window) && !SGRPlayerLandscapeCovers(window);
 }
 
 #import "Redesigned/Player/PlayerMotionView.inc"
@@ -495,7 +495,8 @@ static BOOL consumerVisible(void) {
 // Its view holds its frame (mayPlay); retaining the view does not require keeping the follower's tickets.
 static BOOL brieflyUnseen(void) {
     if (!sg_motion && !sg_coverClip) return NO;
-    return SGRPlayerClosePending() || (SGRPlayerIsVisible() && (sg_inactive || SGRPlayerLandscapeCovers(SGRPlayerField().window)));
+    UIWindow *window = SGRPlayerField().window;
+    return SGRPlayerClosePending() || (SGRPlayerIsVisible() && (sg_inactive || SGRSceneBackgrounded(window) || SGRPlayerLandscapeCovers(window)));
 }
 
 // Spotify's units that are showing its music video, held weakly: one that goes without saying so lets go.
@@ -835,18 +836,22 @@ static BOOL beginTrack(NSString *track) {
     return YES;
 }
 
+static void startFollower(void);
+
 void SGRPlayerBackgroundDidChange(void) {
     sg_begun++;
     sg_noClip = nil;
     sg_handoverTimedOut = nil;
     if (sg_motion || sg_coverClip) clear(SGRPlayerBackgroundFromArtwork(SGRPlayerBackground()));
+    if (SGRPlayerBackground() != SGRPlayerBackgroundAnimated) sg_follower = nil;
+    else if (!sg_follower) startFollower();
     [sg_follower restart];
 }
 
 #pragma mark - the sound panel's artwork switch (Shared/Player/SpeedPitch.h)
 BOOL SGPlayerMenuOffersAnimatedArtwork(void) {
     SGRPlayerBackgroundKind kind = SGRPlayerBackground();
-    return sg_follower && kind >= SGRPlayerBackgroundFluid && SGRPlayerBackgroundFromArtwork(kind);
+    return SGRedesignedUI() && kind >= SGRPlayerBackgroundFluid && SGRPlayerBackgroundFromArtwork(kind);
 }
 
 BOOL SGPlayerMenuAnimatedArtwork(void) {
@@ -878,7 +883,7 @@ static void lifecycleChanged(NSNotificationName name) {
     }
     if (!visible) {
         if (!brieflyUnseen()) clear(NO);
-        else if (!background) return;
+        else if (!background && ![name isEqual:UISceneDidEnterBackgroundNotification]) return;
     }
     // In the background, restart cancels both tickets; beginTrack keeps the current clip or still without lookup.
     [sg_follower restart];
@@ -942,6 +947,23 @@ static void lifecycleChanged(NSNotificationName name) {
             });
         }];
     }
+    if (SGRPlayerBackground() == SGRPlayerBackgroundAnimated) startFollower();
+    for (NSNotificationName name in @[UIApplicationWillResignActiveNotification, UIApplicationDidBecomeActiveNotification,
+                                      UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
+                                      UISceneDidEnterBackgroundNotification, UISceneWillEnterForegroundNotification, UISceneDidActivateNotification,
+                                      SGRPlayerVisibilityDidChangeNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+            if ([note.object isKindOfClass:UIScene.class] && note.object != SGRPlayerField().window.windowScene) return;
+            lifecycleChanged(note.name);
+        }];
+    }
+    // A larger cover, or the track's own after the last one's, can make the still: the Kit posts on main.
+    [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *note) { showStill(); }];
+    %init(SGRVideoSurfaces);
+}
+
+static void startFollower(void) {
     sg_follower = [[SGMotionFollower alloc] initWithBegin:^BOOL(NSString *uri, SPTPlayerState *state) {
         return beginTrack(uri);
     } found:^(NSString *uri, NSURL *file) {
@@ -960,15 +982,4 @@ static void lifecycleChanged(NSNotificationName name) {
         if (!showStill()) clear(YES);
         SGRPlayerVisualiserUpdate();
     }];
-    for (NSNotificationName name in @[UIApplicationWillResignActiveNotification, UIApplicationDidBecomeActiveNotification,
-                                      UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
-                                      SGRPlayerVisibilityDidChangeNotification]) {
-        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
-            lifecycleChanged(note.name);
-        }];
-    }
-    // A larger cover, or the track's own after the last one's, can make the still: the Kit posts on main.
-    [NSNotificationCenter.defaultCenter addObserverForName:SGRNowPlayingArtworkDidChangeNotification object:nil queue:nil
-                                                usingBlock:^(NSNotification *note) { showStill(); }];
-    %init(SGRVideoSurfaces);
 }

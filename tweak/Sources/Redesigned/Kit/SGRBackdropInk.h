@@ -67,5 +67,5 @@ UIColor *SGRInkPlainColor(UIView *view, CGFloat floorAlpha, CGFloat add);
 // The backdrop starts a change of `duration` seconds (a new cover crossfading in): the readings follow it at the
 // faster transition cadence, including its end. Zero requests a single coalesced reading.
 void SGRBackdropInkFollow(CFTimeInterval duration);
-// Calls `changed` after each change of reading for as long as `view` lives; a second call replaces the block.
+// While hidden, faded or detached, changes coalesce into one callback on reveal. A second call replaces the block.
 void SGRBackdropInkObserve(UIView *view, void (^changed)(void));

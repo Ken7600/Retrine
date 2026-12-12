@@ -55,7 +55,7 @@ enum { confirmURI = 1, confirmPlayback = 2, confirmUID = 4 };
     __weak id<SPTPlayer> _source;
     NSString *_uri, *_playback, *_uid;
     uint64_t _serial;
-    BOOL _sent;
+    BOOL _sent, _hasBlocks;
     unsigned _needsConfirmation;
     NSSet<NSString *> *_credits;
     NSMutableArray<NSNumber *> *_times;
@@ -107,7 +107,21 @@ enum { confirmURI = 1, confirmPlayback = 2, confirmUID = 4 };
     });
 }
 
+- (void)listsChangedForSong:(NSString *)song artist:(NSString *)artist {
+    _hasBlocks = SGBlockedSongs().count || SGBlockedArtists().count;
+    if (!_hasBlocks) return;
+    if (!_uri) [self playerStateDidReport:SGPlayerState()];
+    else [self considerSong:song artist:artist];
+}
+
 - (void)playerStateDidReport:(SPTPlayerState *)state {
+    if (!_hasBlocks) {
+        if (_uri) {
+            ++_serial;
+            _uri = nil;
+        }
+        return;
+    }
     id<SPTPlayer> source;
     if (!SGCurrentPlayerPublication(state, &source)) return;
     SPTPlayerTrack *track = state.track;
@@ -171,13 +185,13 @@ static void onMain(dispatch_block_t work) {
         static SGSkipObserver *observer;
         observer = [SGSkipObserver new];
         SGAddPlayerStateObserver(observer);
-        if (SGPlayerState()) [observer playerStateDidReport:SGPlayerState()];
+        [observer listsChangedForSong:nil artist:nil];
         for (NSString *name in @[SGBlockedSongsDidChangeNotification, SGBlockedArtistsDidChangeNotification]) {
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
                 NSString *edit = [note.object copy];
                 if (!edit.length) return;
                 BOOL song = [name isEqual:SGBlockedSongsDidChangeNotification];
-                onMain(^{ [observer considerSong:song ? edit : nil artist:song ? nil : edit]; });
+                onMain(^{ [observer listsChangedForSong:song ? edit : nil artist:song ? nil : edit]; });
             }];
         }
     });

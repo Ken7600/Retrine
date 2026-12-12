@@ -10,12 +10,26 @@
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Redesigned/Kit/SGRFluid.h"
+#import "Redesigned/Kit/SGRFlow.h"
+#import "PlayerVolume.m"
+#import "bar-colors.inc"
 #import "../harness-fail.h"
 
 static int checked;
 static BOOL contrast;
 static UIColor *artColor;
 
+NSNotificationName const SGRConnectVolumeChangedNotification = @"volume";
+BOOL SGRConnectReadVolume(double *value) { *value = 0.5; return YES; }
+BOOL SGRConnectSetVolume(double value) { return NO; }
+void SGInstallVolumeFeedback(UISlider *slider) {}
+void SGRPlayerRepaintHeldVolumeBar(UISlider *slider) {}
+void SGRPlayerHeldVolumeBarMoved(UISlider *slider) {}
+void SGRPlayerHoldVolumeBar(UISlider *slider, BOOL held) {}
+void SGRPlayerDropVolumeBar(UISlider *slider) {}
+void SGRPlayerLowerRow(UIView *row) {}
+BOOL SGRPlayerLyricsFadeView(UIView *view, BOOL fits) { return NO; }
+BOOL SGEnabled(NSString *key) { return YES; }
 BOOL SGRPlayerIsTransitioning(void) { return NO; }
 void SGRObservePlayerTransition(id owner, void (^changed)(id owner)) {}
 UIColor *SGRFieldColorFor(UIColor *color) { return color; }
@@ -287,6 +301,44 @@ static void checkGray(UIView *view, NSUInteger byte, NSString *what) {
           [NSString stringWithFormat:@"%@: expected %lu, read %@", what, (unsigned long)byte, read ? triple(rgb) : @"none"]);
 }
 
+static void colorsSurface(UIWindow *window) {
+    SGRArtworkField<SGRInkSource> *field = (id)[[SGRArtworkField alloc] initWithFrame:CGRectMake(0, 0, 400, 400)];
+    field.backdropHeight = 400;
+    field.motionHeld = YES;
+    field.flows = YES;
+    [window.rootViewController.view addSubview:field];
+    artColor = UIColor.whiteColor;
+    [field setArtwork:[UIImage new] identity:@"colors" animated:NO];
+    [field layoutIfNeeded];
+    SGRFlowLayer *flow = (id)field.sgr_inkSurface;
+    check([flow isKindOfClass:SGRFlowLayer.class], @"unobstructed Colors offers its own ink surface");
+    [flow layoutIfNeeded];
+    [flow setColors:@[UIColor.redColor, UIColor.greenColor, UIColor.blueColor, UIColor.whiteColor, UIColor.blackColor] animated:NO];
+    __block BOOL sampled = NO;
+    BOOL accepted = [flow sgr_readInkInRect:field.bounds completion:^(const uint8_t *pixels) {
+        const uint8_t *red = pixels + 4 * (9 * kInkColumns + 3);
+        const uint8_t *green = pixels + 4 * (13 * kInkColumns + 12);
+        const uint8_t *blue = pixels + 4 * (35 * kInkColumns + 3);
+        const uint8_t *white = pixels + 4 * (40 * kInkColumns + 12);
+        sampled = red[0] > 245 && !red[1] && !red[2] && red[3] == 255 && green[1] > 235 &&
+            blue[2] > 180 && blue[2] < 210 && white[0] > 175 && white[0] < 200 && white[0] == white[2];
+    }];
+    check(accepted && sampled, @"Colors samples the four quarters top-down and shades the lower discs");
+    [flow setColors:@[UIColor.blackColor, UIColor.blackColor, UIColor.blackColor, UIColor.blackColor, UIColor.redColor] animated:NO];
+    sampled = NO;
+    [flow sgr_readInkInRect:CGRectMake(199, 199, 2, 2) completion:^(const uint8_t *pixels) {
+        sampled = pixels[0] > 200 && !pixels[1] && !pixels[2];
+    }];
+    check(sampled, @"the cropped center includes the whole-artwork disc beneath the quarters");
+    UIView *overlay = [UIView new];
+    [field addSubview:overlay];
+    check(!field.sgr_inkSurface, @"a clip over Colors requires hierarchy ink");
+    [overlay removeFromSuperview];
+    field.covered = YES;
+    check(!field.sgr_inkSurface, @"covered Colors does not supply ink");
+    [field removeFromSuperview];
+}
+
 static void fluidOverlay(UIWindow *window) {
     SGRArtworkField *field = [[SGRArtworkField alloc] initWithFrame:CGRectMake(0, 0, 320, 480)];
     field.bleed = UIEdgeInsetsMake(24, 12, 180, 20);
@@ -313,6 +365,15 @@ static void scriptedFrames(UIWindow *window) {
     [page addSubview:sg_source];
     __block int reports = 0;
     SGRBackdropInkObserve(sg_source, ^{ reports++; });
+    UIView *observer = [UIView new];
+    [page addSubview:observer];
+    __block NSUInteger inkChanges = 0, visibilityChanges = 0;
+    SGRBackdropInkObserve(observer, ^{ inkChanges++; });
+    SGRObserveVisibility(observer, ^{ visibilityChanges++; });
+    observer.hidden = YES;
+    observer.hidden = YES;
+    observer.alpha = 1;
+    check(visibilityChanges == 1, @"unchanged visibility assignments do not repeat a visibility change");
     __block UIColor *pending = UIColor.blackColor;
     __block NSUInteger incomplete = 0;
     sg_source.frameColor = ^UIColor *(BOOL updates) {
@@ -323,6 +384,18 @@ static void scriptedFrames(UIWindow *window) {
     SGRBackdropInkSetSource(sg_source, YES);
     nextDraw(sg_source, YES, @"moving source draws a committed frame");
     checkGray(sg_source, 0, @"committed black");
+    check(!inkChanges, @"hidden observers receive no ink changes");
+    observer.hidden = NO;
+    check(inkChanges == 1, @"unhiding replays the missed ink reading");
+    observer.alpha = 0;
+    observer.alpha = observer.alpha;
+    check(visibilityChanges == 3, @"unhiding and fading each report one real change");
+    SGRVolumeRow *row = [[SGRVolumeRow alloc] initWithFrame:CGRectMake(0, 0, 240, 34)];
+    [page addSubview:row];
+    UISlider *volume = [row shownSlider];
+    UIImage *darkFill = volume.currentMinimumTrackImage;
+    check(darkFill != nil, @"volume paints its initial fill");
+    row.alpha = 0;
     check(!sg_source.lastUpdates, @"moving capture does not wait for presentation");
     int before = reports;
     SGRBackdropInkSetSource(sg_source, NO);
@@ -331,6 +404,16 @@ static void scriptedFrames(UIWindow *window) {
     nextDraw(sg_source, YES, @"static handoff draws");
     checkGray(sg_source, 184, @"static handoff must publish pending gray, not stale black");
     check(reports == before + 1, @"pending gray notified the observer");
+    check(inkChanges == 1 && volume.currentMinimumTrackImage == darkFill, @"transparent observers skip ink changes");
+    observer.alpha = 1;
+    row.alpha = 1;
+    check(inkChanges == 2, @"reveal delivers the latest ink without another capture");
+    UIImage *lightFill = SGRPlayerBarImage(UIColor.whiteColor, SGRPlayerBarHeight);
+    check(volume.currentMinimumTrackImage != darkFill &&
+          [UIImagePNGRepresentation(volume.currentMinimumTrackImage) isEqual:UIImagePNGRepresentation(lightFill)],
+          @"volume reveal paints the opaque fill over the light cover");
+    [row removeFromSuperview];
+    [observer removeFromSuperview];
     nextDraw(sg_source, NO, @"settled handoff takes no more snapshots");
 
     before = reports;
@@ -342,6 +425,7 @@ static void scriptedFrames(UIWindow *window) {
     check(reports == before, @"incomplete capture does not notify");
     nextDraw(sg_source, YES, @"static capture retried");
     checkGray(sg_source, 96, @"retry recovered pending gray");
+    check(inkChanges == 2, @"detached observers receive no ink changes");
     check(reports == before + 1, @"recovered ink notified the observer");
     nextDraw(sg_source, NO, @"successful retry stops sampling");
 
@@ -545,6 +629,7 @@ static void runField(UIWindow *window) {
 @implementation BackdropInkApp
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
     self.window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 402, 874)];
+    self.window.traitOverrides.displayScale = 3;
     self.window.rootViewController = [UIViewController new];
     [self.window makeKeyAndVisible];
     runSolve();
@@ -556,6 +641,7 @@ static void runField(UIWindow *window) {
     if (sg_source) return;
     [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *timer) {
         scriptedFrames(self.window);
+        colorsSurface(self.window);
         fluidOverlay(self.window);
         runField(self.window);
     }];

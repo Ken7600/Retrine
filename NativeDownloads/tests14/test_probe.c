@@ -112,6 +112,20 @@ int main(void) {
     SpotifyAudioProbeReadSnapshot(&snapshot);assert(snapshot.callbacks==beforeCallbacks && snapshot.pcmBytes==beforeBytes);
     SAPDiagnosticsSetEnabled(true);invoke(samples,128);SpotifyAudioProbeReadSnapshot(&snapshot);
     assert(snapshot.callbacks==beforeCallbacks+1 && snapshot.pcmBytes==beforeBytes+1024);
+    AudioStreamBasicDescription external = format;
+    for (unsigned i = 0; i < 600; i++) {
+        external.mSampleRate = i % 2 ? 48000 : 44100;
+        SAPProcessExternal(&external, "changing stream", &external, &data, 128, false);
+    }
+    SpotifyAudioProbeReadSnapshot(&snapshot);
+    assert(!snapshot.poolExhausted && snapshot.pcmConfirmed && snapshot.sampleRate == 48000);
+    SpotifyAudioProbeSetObserver(scale);
+    SAPProcessExternal(&data, "next stream", &external, &data, 128, true);
+    assert(samples[0] == 0.25f);
+    assert(previous.inputProc(previous.inputProcRefCon, &flags, &timestamp, 0, 128, &data) == noErr);
+    assert(samples[0] == 0.25f);
+    SpotifyAudioProbeSetObserver(NULL);
+    puts("PASS: external format churn reuses retired slots without invalidating old AudioUnit callbacks");
     puts("PASS: diagnostics OFF preserves playback and observer; counters stop and resume");
     puts("PASS: callback forwarding, original getter, untouched passthrough, PCM detection, mutable observer, errors and replacement lifetime");
 }

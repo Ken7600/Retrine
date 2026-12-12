@@ -397,7 +397,7 @@ static UIImageView *glyph(NSString *symbol) {
 
 // Both sliders' tracks, of which one shows: the bar's at rest. A finger's drag draws the held rail over them.
 - (void)paint {
-    if (!volumeAppIsActive()) {
+    if (self.hidden || self.alpha <= 0.01 || !self.window || !volumeAppIsActive()) {
         _needsPaint = YES;
         return;
     }

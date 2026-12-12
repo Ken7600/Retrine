@@ -100,35 +100,33 @@ static void forgetOutputs(SGRProgressClock *c) {
 
 static BOOL visible(UIView *view, BOOL *sticky) {
     UIWindow *window = view.window;
-    if (SGRPlayerLandscapeCovers(window)) return NO;
-    BOOL mini = NO, player = NO, hidden = NO;
+    if (!window || SGRSceneBackgrounded(window) || SGRPlayerLandscapeCovers(window)) return NO;
+    BOOL mini = NO, player = NO, hidden = NO, header = NO;
     for (UIView *v = view; v; v = v.superview) {
         NSString *name = v.accessibilityIdentifier;
-        if ([name isEqualToString:@"now-playing-sticky-header"]) {
-            *sticky = YES;
-            return YES;
-        }
+        header |= [name isEqualToString:@"now-playing-sticky-header"];
         mini |= [name isEqualToString:@"SPTNowPlayingBar"];
         player |= [name isEqualToString:@"SPTNowPlayingViewContainerViewController"];
         hidden |= v.hidden || v.alpha == 0;
     }
-    if (!window) return NO;
+    if (header) {
+        if (hidden || CGRectIsEmpty(SGRVisibleRectInWindow(view))) return NO;
+        *sticky = YES;
+        return YES;
+    }
     // In the interactive compact morph the player rail is live; the mini bar is a snapshot.
     if (transitioning && (player || mini)) return player || !SGRPlayerInteractiveMorph();
+    CGRect rect = SGRVisibleRectInWindow(view);
+    if (CGRectIsEmpty(rect) && !(player && hidden)) return NO;
     if (player) {
         // The animator can set its final model alpha before the first frame of a held close.
         // Only the completed portrait lyrics fade authorizes stopping these controls.
         return !controlsFaded || !SGRPlayerLyricsOpen() || CGRectIsNull(SGRSettledPlayerRect(window)) || SGRPlayerTwoColumns() ||
             window.bounds.size.width > window.bounds.size.height || !hidden;
     }
-    if (!mini && hidden) return NO;
+    if (hidden) return NO;
     CGRect cover = SGRSettledPlayerRect(window);
-    if (CGRectIsNull(cover)) return YES;
-    // A settled player and a hidden mini rail need no updates, even if the covered
-    // window still reports the field's last transformed rect from the opening morph.
-    if (mini && hidden) return NO;
-    CGRect rect = SGRVisibleRectInWindow(view);
-    return CGRectIsEmpty(rect) || !CGRectContainsRect(cover, rect);
+    return CGRectIsNull(cover) || !CGRectContainsRect(cover, rect);
 }
 
 @implementation SGRProgressClock
@@ -382,7 +380,8 @@ static void hookClocks(Class cls) {
         moved(label, move);
         if (timeLabel(label)) SGRProgressOutputMounted(label);
     });
-    for (NSString *event in @[SGRPlayerVisibilityDidChangeNotification, UIWindowDidBecomeKeyNotification]) {
+    for (NSString *event in @[SGRPlayerVisibilityDidChangeNotification, UIWindowDidBecomeKeyNotification,
+                              UISceneDidEnterBackgroundNotification, UISceneWillEnterForegroundNotification, UISceneDidActivateNotification]) {
         [NSNotificationCenter.defaultCenter addObserverForName:event object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             SGRProgressVisibilityChanged();
         }];

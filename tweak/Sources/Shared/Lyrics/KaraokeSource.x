@@ -59,7 +59,7 @@ static NSMutableDictionary<NSString *, NSString *> *sg_sampledFilePaths;
 // One bounded record per track. Admission and completion are independent: a disk
 // read closes admission before it answers; a 401 answers but reopens admission.
 typedef NS_OPTIONS(NSUInteger, SGRequestMark) {
-    SGRequested = 1, SGAnnounced = 2,
+    SGRequested = 1, SGAnnounced = 2, SGPowerDeferred = 4,
 };
 static NSMutableDictionary<NSString *, NSNumber *> *sg_requestMarks;
 static BOOL requested(NSString *track) {
@@ -67,7 +67,7 @@ static BOOL requested(NSString *track) {
 }
 static void setRequested(NSString *track, BOOL requested) {
     NSUInteger marks = sg_requestMarks[track].unsignedIntegerValue;
-    marks = requested ? marks | SGRequested : marks & ~SGRequested;
+    marks = requested ? marks | SGRequested : marks & ~(SGRequested | SGPowerDeferred);
     if (marks) sg_requestMarks[track] = @(marks);
     else [sg_requestMarks removeObjectForKey:track];
 }
@@ -719,9 +719,15 @@ static void askAgainLater(NSString *trackID, BOOL automatic) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(pause * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (sg_requests[trackID] != request) return;
         [sg_asking removeObject:trackID];
-        setRequested(trackID, NO);
         if (!sg_lyrics[trackID]) [sg_sampledFilePaths removeObjectForKey:trackID];
         [sg_requests removeObjectForKey:trackID];
+        if (SGLyricsRecoveryPowerLimited()) {
+            // Keep admission closed to readers without retaining the expired timer's owner.
+            sg_requestMarks[trackID] = @(sg_requestMarks[trackID].unsignedIntegerValue | SGPowerDeferred);
+            pruneRequested(trackID);
+            return;
+        }
+        setRequested(trackID, NO);
         // Returning before the pause ended must not leave the playing track waiting for a reader's tick.
         if (automatic && UIApplication.sharedApplication.applicationState == UIApplicationStateActive
             && [trackID isEqualToString:SGKaraokePlayingTrack()]) SGKaraokeRequestLyrics(trackID);
@@ -751,9 +757,14 @@ BOOL SGKaraokeSourceRetryPaused(NSString *trackID) {
     return requested(trackID) && (sg_sourceRetries[trackID] || sg_losses[trackID]) && !SGKaraokeLooking(trackID);
 }
 
-// Recovery releases only an exhausted source retry budget, never an ask or a backoff still in flight.
+// A parked pause has elapsed, but its remaining retry budget still applies.
 static BOOL resumeSourceRetries(NSString *trackID) {
-    if (!trackID || sg_sourceRetries[trackID].unsignedIntegerValue <= kSourceRetries) return NO;
+    if (!trackID || SGLyricsRecoveryPowerLimited()) return NO;
+    if (sg_requestMarks[trackID].unsignedIntegerValue & SGPowerDeferred) {
+        setRequested(trackID, NO);
+        return YES;
+    }
+    if (sg_sourceRetries[trackID].unsignedIntegerValue <= kSourceRetries) return NO;
     [sg_sourceRetries removeObjectForKey:trackID];
     [sg_losses removeObjectForKey:trackID];
     setRequested(trackID, NO);
@@ -851,16 +862,14 @@ static BOOL requestFromSpotify(NSString *trackID, SGLyricsInterest *interest) {
     task = SGBoundedRequestTask(request, 0, ^(NSData *body, NSURLResponse *response, NSError *error) {
         NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesFromBody(body);
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-        if (!error && status == 429) {
-            SGLyricsRequestContext *rateLimit = [SGLyricsRequestContext new];
-            [rateLimit noteResponse:response error:error];
-        }
+        SGLyricsRequestContext *context = [SGLyricsRequestContext new];
+        [context noteResponse:response error:error];
         SGLog(@"karaoke: fetched lyrics for %@: status %ld, %lu lines (%@), error %@ (%ld)", trackID,
               (long)status, (unsigned long)lines.count,
               SGKaraokeLinesTiming(lines) == SGKaraokeTimingNone ? @"untimed" : @"line timed", error.domain, (long)error.code);
         // A refused authorization is lost too: the captured one may have expired, and Spotify's next
         // spclient request brings a fresh one.
-        BOOL lost = SGLyricsReplyFailed(response, error) || status == 401 || status == 403;
+        BOOL lost = context.failed || status == 401 || status == 403;
         lost = lost || (status == 200 && !lines);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (sg_spotifyTasks[trackID] == task) [sg_spotifyTasks removeObjectForKey:trackID];
@@ -1133,7 +1142,7 @@ BOOL SGKaraokeReadBeforeWalk(NSString *trackID, dispatch_block_t miss) {
                 return;
             }
             [sg_looking removeObject:trackID];
-            if (hasChoice(trackID)) return;
+            if (hasChoice(trackID)) { offlineMiss(trackID, read); return; }
             if (imported) {
                 [sg_storeRequests removeObjectForKey:trackID];
                 [sg_asking removeObject:trackID];
@@ -1448,6 +1457,8 @@ static void seen(SPTPlayerState *state) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pathChanged:) name:SGOptionalWorkPathChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(powerChanged:) name:NSProcessInfoPowerStateDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(powerChanged:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(defaultsChanged:) name:NSUserDefaultsDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pipChanged:) name:SGLyricsPiPDidChangeNotification object:nil];
     return self;
@@ -1459,6 +1470,13 @@ static void seen(SPTPlayerState *state) {
     };
     if (NSThread.isMainThread) handle();
     else dispatch_async(dispatch_get_main_queue(), handle);
+}
+- (void)powerChanged:(NSNotification *)note {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *track = SGKaraokePlayingTrack();
+        if (track && (sg_requestMarks[track].unsignedIntegerValue & SGPowerDeferred) && resumeSourceRetries(track))
+            lookupReady(track);
+    });
 }
 - (void)pathChanged:(NSNotification *)note {
     dispatch_block_t handle = ^{

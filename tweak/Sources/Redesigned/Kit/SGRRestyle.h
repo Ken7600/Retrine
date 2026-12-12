@@ -90,6 +90,16 @@ BOOL SGRObserveLayout(UIView *view, void (^laidOut)(UIView *view));
 void SGRObserveVisibility(UIView *view, dispatch_block_t changed);
 void SGRObserveVisibilityForKey(UIView *view, const void *key, dispatch_block_t changed);
 
+static inline BOOL SGRSceneBackgrounded(UIWindow *window) {
+    UIWindowScene *scene = [window respondsToSelector:@selector(windowScene)] ? window.windowScene : nil;
+    return [scene respondsToSelector:@selector(activationState)] && scene.activationState == UISceneActivationStateBackground;
+}
+
+static inline void SGRObserveSceneChanges(id observer, SEL refresh) {
+    for (NSNotificationName name in @[UISceneDidEnterBackgroundNotification, UISceneWillEnterForegroundNotification, UISceneDidActivateNotification])
+        [NSNotificationCenter.defaultCenter addObserver:observer selector:refresh name:name object:nil];
+}
+
 static inline CGRect SGRVisibleRectInWindow(UIView *view) {
     UIWindow *window = view.window;
     if (!window) return CGRectNull;

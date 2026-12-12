@@ -558,14 +558,15 @@ static BOOL sceneIsBackgrounded(id scene) {
 }
 
 - (CALayer<SGRInkSurface> *)sgr_inkSurface {
-    if (!_fluid || self.covered || _fluidLayer.hidden || _fluidLayer.opacity != 1 ||
-        !_black.hidden || !_backdrop.hidden || (_flow && !_flow.hidden)) return nil;
+    CALayer *surface = _flows ? _flow : _fluid ? _fluidLayer : nil;
+    if (!surface || surface.superlayer != self.layer || self.covered || surface.hidden || surface.opacity != 1 ||
+        surface.animationKeys.count || !_black.hidden || !_backdrop.hidden) return nil;
     for (CALayer *layer in self.layer.sublayers) {
-        if (layer == _solid || layer == _fluidLayer) continue;
+        if (layer == _solid || layer == surface) continue;
         // A clip can still be fading out after its model opacity reaches zero.
         if ((!layer.hidden && layer.opacity > 0) || layer.animationKeys.count) return nil;
     }
-    return _fluidLayer.sgr_inkSurface;
+    return _flows ? _flow : _fluidLayer.sgr_inkSurface;
 }
 
 - (BOOL)isFieldOnscreen {
